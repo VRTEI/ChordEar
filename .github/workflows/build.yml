@@ -1,0 +1,50 @@
+name: Build ChordEar (Windows)
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Установка зависимостей
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Проверка точности алгоритма
+        run: python -m tests.synth_test --quick
+
+      - name: Сборка приложения
+        run: >
+          pyinstaller --noconfirm --clean --windowed --name ChordEar
+          --collect-all soundfile --collect-data imageio_ffmpeg
+          --hidden-import _portaudiowpatch
+          --exclude-module tkinter --exclude-module matplotlib
+          main.py
+
+      - name: Самопроверка собранного приложения
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $p = Start-Process -FilePath "dist/ChordEar/ChordEar.exe" -ArgumentList "--selftest" -Wait -PassThru
+          if (Test-Path "dist/ChordEar/selftest.txt") { Get-Content "dist/ChordEar/selftest.txt" }
+          if ($p.ExitCode -ne 0) { exit 1 }
+          Remove-Item "dist/ChordEar/selftest.txt" -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ChordEar-Windows
+          path: dist/ChordEar
