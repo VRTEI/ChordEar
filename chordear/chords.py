@@ -163,3 +163,26 @@ def best_key(scores: np.ndarray):
     margin = float(scores[i] - scores[j])
     conf = float(np.clip(margin / 0.8, 0.0, 1.0))
     return (i % 12, 'major' if i < 12 else 'minor', conf)
+
+
+def find_loop(states, max_period: int = 8, min_score: float = 0.65):
+    """Ищет повторяющуюся последовательность аккордов (петлю). -> (список состояний, доля совпадений) или None."""
+    seq = [int(x) for x in states]
+    n = len(seq)
+    if n < 6:
+        return None
+    best = None
+    for p in range(2, min(max_period, n // 2) + 1):
+        score = sum(seq[i] == seq[i + p] for i in range(n - p)) / (n - p)
+        if score >= min_score and (best is None or score > best[1] + 0.05):
+            best = (p, score)
+    if best is None:
+        return None
+    p = best[0]
+    pattern = []
+    for ph in range(p):
+        vals = seq[ph::p]
+        pattern.append(max(set(vals), key=vals.count))
+    if len(set(pattern)) < 2:
+        return None
+    return pattern, best[1]

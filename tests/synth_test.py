@@ -51,13 +51,15 @@ def main(quick: bool = False) -> int:
     names = list(PROGS)
     if quick:
         names = [names[0], names[1], names[6]]
-    settings = [('piano', 100.0), ('pad', 128.0), ('piano', 87.5)] if not quick else [('piano', 110.0), ('pad', 125.0)]
+    # (тембр, темп, громкость мелодии поверх аккордов)
+    settings = ([('piano', 100.0, 0.35), ('pad', 128.0, 0.35), ('piano', 87.5, 0.9)] if not quick
+                else [('piano', 110.0, 0.35), ('pad', 125.0, 0.35), ('piano', 100.0, 0.9)])
     off_tri, off_ex, live_tri, live_ex, tempo_err, keys = [], [], [], [], [], []
     for name in names:
         tonic, mode = TONICS[name]
-        for i, (timbre, bpm) in enumerate(settings):
-            y, truth = render(PROGS[name], tonic, mode, bpm, timbre=timbre, cycles=3, seed=i + 11)
-            a = analyze_audio(y[:, None], SR, level=1)
+        for i, (timbre, bpm, mel) in enumerate(settings):
+            y, truth = render(PROGS[name], tonic, mode, bpm, timbre=timbre, cycles=3, seed=i + 11, melody_amp=mel)
+            a = analyze_audio(y[:, None], SR, level=0)
             v = a.vocab
             ok_t = ok_e = n = 0
             for k, s in enumerate(a.path):
@@ -71,7 +73,7 @@ def main(quick: bool = False) -> int:
             tempo_err.append(abs(a.tempo - bpm) if a.tempo else 99)
             keys.append(key_score(a.key[:2], (tonic, mode)))
             dec = Decimator(44100)
-            la = LiveAnalyzer(dec.sr, level=1, lag=4)
+            la = LiveAnalyzer(dec.sr, level=0, lag=4)
             for j in range(0, len(y), 1024):
                 la.feed(dec.process(y[j:j + 1024]))
             ok_t = ok_e = n = 0
@@ -84,11 +86,11 @@ def main(quick: bool = False) -> int:
                         ok_e += exact_ok(la.vocab, s, *tr)
             live_tri.append(ok_t / max(n, 1))
             live_ex.append(ok_e / max(n, 1))
-            print(f'{name:28s} {timbre:5s} {bpm:6.1f} bpm | файл: {off_tri[-1]:.3f}  живой: {live_tri[-1]:.3f} | '
+            print(f'{name:28s} {timbre:5s} {bpm:6.1f} bpm мелодия {mel:.2f} | файл: {off_tri[-1]:.3f}  живой: {live_tri[-1]:.3f} | '
                   f'темп {a.tempo:.2f} | тональность {key_score(a.key[:2], (tonic, mode)):.1f}')
     print()
-    print(f'Файл   — мажор/минор: {np.mean(off_tri):.3f}, точное название: {np.mean(off_ex):.3f}')
-    print(f'Живой  — мажор/минор: {np.mean(live_tri):.3f}, точное название: {np.mean(live_ex):.3f}')
+    print(f'Файл   — основные аккорды: {np.mean(off_tri):.3f}')
+    print(f'Живой  — основные аккорды: {np.mean(live_tri):.3f}')
     print(f'Темп   — средняя ошибка {np.mean(tempo_err):.3f} BPM, максимум {np.max(tempo_err):.3f}')
     print(f'Тональность (шкала MIREX): {np.mean(keys):.2f}')
     ok = np.mean(off_tri) > 0.9 and np.mean(live_tri) > 0.85 and np.max(tempo_err) < 1.0

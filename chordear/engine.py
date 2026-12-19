@@ -2,20 +2,28 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections import deque
 from dataclasses import dataclass, field
 from math import gcd
 
 import numpy as np
-from scipy.ndimage import uniform_filter1d
+from scipy.ndimage import median_filter, uniform_filter1d
 from scipy.signal import resample_poly
 
-from .chords import ChordModel, FixedLagViterbi, best_key, key_scores, smooth_short, viterbi
+from .chords import (ChordModel, FixedLagViterbi, best_key, find_loop, key_scores, smooth_short,
+                     viterbi)
 from .dsp import (TARGET_SR, ChromaExtractor, OnsetEnvelope, _autocorr, _refine_period,
                   estimate_tempo)
 from .theory import Vocabulary, prefers_flats
 
 WIN = 4096
+# параметры «гармонического» слоя (подавление мелодии)
+HARM_MEDIAN_SEC = 0.7     # медианный фильтр по времени: быстрые ноты мелодии пропадают, аккорд остаётся
+HARM_SMOOTH_SEC = 0.2
+HARM_SWITCH = 8.0         # стоимость смены аккорда (в мелодии смены частые, в гармонии — реже)
+HARM_MIN_SEG = 0.4        # аккорд короче этого в прогрессию не попадает
+HARM_LIVE_FRAMES = 1      # живой режим: медиана по кадрам только добавляет задержку, регистр уже подавляет мелодию
 
 
 class Cancelled(Exception):
@@ -27,7 +35,8 @@ class Cancelled(Exception):
 class Analysis:
     duration: float
     hop_sec: float
-    chroma: np.ndarray            # (T,12), нормированная и сглаженная
+    chroma: np.ndarray            # (T,12) хрома гармонии (без верхнего регистра, медиана по времени)
+    notes: np.ndarray             # (T,12) все звучащие ноты (как есть, лёгкое сглаживание)
     silent: np.ndarray            # (T,)
     tuning_cents: float
     tempo: float | None
@@ -45,16 +54,15 @@ class Analysis:
     def decode(self, level: int) -> None:
         """Декодирование аккордов по готовой хромаграмме (быстро; меняется словарь аккордов)."""
         vocab = Vocabulary(level)
-        model = ChordModel(vocab, self.hop_sec)
-        T = len(self.chroma)
+        model = ChordModel(vocab, self.hop_sec, switch_cost=HARM_SWITCH)
         w = (~self.silent).astype(float)
-        mean_chroma = (self.chroma * w[:, None]).sum(0)
+        mean_chroma = (self.notes * w[:, None]).sum(0)
         scores = key_scores(mean_chroma)
         key = best_key(scores)
         path = None
         for _ in range(3):
             E = model.emission(self.chroma, self.silent, model.key_bonus(key[0], key[1]))
-            path = smooth_short(viterbi(E, model.switch_cost), max(1, int(round(0.2 / self.hop_sec))))
+            path = smooth_short(viterbi(E, model.switch_cost), max(1, int(round(HARM_MIN_SEG / self.hop_sec))))
             hist = np.bincount(path, minlength=vocab.K + 1) * self.hop_sec
             new_key = best_key(key_scores(mean_chroma, vocab, hist))
             if new_key[:2] == key[:2]:
@@ -63,6 +71,12 @@ class Analysis:
             key = new_key
         self.vocab, self.key, self.path = vocab, key, path
         self.segments = _segments(path, self.hop_sec, self.duration)
+
+    def loop(self):
+        """Повторяющаяся прогрессия: список состояний или None."""
+        states = [st for _, _, st in self.segments if st < self.vocab.K]
+        r = find_loop(states)
+        return r[0] if r else None
 
     def state_at(self, t: float):
         for i, (t0, t1, s) in enumerate(self.segments):
@@ -132,18 +146,21 @@ def analyze_audio(data: np.ndarray, rate: int, level: int = 1, progress=None, ca
             w += ww
     theta = ChromaExtractor.theta_from_vote(z, w)
 
-    # проход 2: хрома
-    chroma = np.zeros((T, 12))
+    # проход 2: хрома (все ноты и гармония отдельно)
+    full = np.zeros((T, 12))
+    harm = np.zeros((T, 12))
     for s in range(0, T, chunk):
         check()
         e = min(T, s + chunk)
         X = cx.spectrum(np.ascontiguousarray(view[s:e]))
-        chroma[s:e] = cx.chroma_from_spectrum(X, theta)
+        full[s:e], harm[s:e] = cx.chroma_from_spectrum(X, theta)
         prog(0.10 + 0.60 * e / T, 'Распознаю аккорды…')
-    nrm = np.linalg.norm(chroma, axis=1, keepdims=True)
-    chroma = chroma / (nrm + 1e-9)
-    n_s = max(1, int(round(0.2 / hop_sec)))
-    chroma = uniform_filter1d(chroma, size=n_s, axis=0, mode='nearest')
+    full = full / (np.linalg.norm(full, axis=1, keepdims=True) + 1e-9)
+    harm = harm / (np.linalg.norm(harm, axis=1, keepdims=True) + 1e-9)
+    n_med = max(1, int(round(HARM_MEDIAN_SEC / hop_sec)) | 1)
+    harm = median_filter(harm, size=(n_med, 1), mode='nearest')
+    harm = uniform_filter1d(harm, size=max(1, int(round(HARM_SMOOTH_SEC / hop_sec))), axis=0, mode='nearest')
+    notes = uniform_filter1d(full, size=max(1, int(round(0.12 / hop_sec))), axis=0, mode='nearest')
 
     # темп
     prog(0.72, 'Определяю темп…')
@@ -152,7 +169,7 @@ def analyze_audio(data: np.ndarray, rate: int, level: int = 1, progress=None, ca
     tempo, tconf, track = global_tempo(env, ons.fps)
     check()
 
-    a = Analysis(duration=duration, hop_sec=hop_sec, chroma=chroma, silent=silent,
+    a = Analysis(duration=duration, hop_sec=hop_sec, chroma=harm, notes=notes, silent=silent,
                  tuning_cents=theta * 100.0, tempo=tempo, tempo_conf=tconf, tempo_track=track)
     prog(0.92, 'Выбираю тональность и аккорды…')
     a.decode(level)
@@ -231,6 +248,8 @@ class LiveAnalyzer:
             self.env = deque(maxlen=int(13 * self.ons.fps))
             self._tz, self._tw, self.theta = 0j, 0.0, 0.0
             self._prev_c = None
+            self._harm_buf = deque(maxlen=HARM_LIVE_FRAMES)
+            self._seg_cache = (0.0, [], None)
             self.key_chroma = np.zeros(12)
             self.voiced_sec = 0.0
             self.key = None
@@ -246,7 +265,7 @@ class LiveAnalyzer:
 
     def _setup_model(self):
         self.vocab = Vocabulary(self.level_setting)
-        self.model = ChordModel(self.vocab, self.hop_sec)
+        self.model = ChordModel(self.vocab, self.hop_sec, switch_cost=HARM_SWITCH)
         self.dec = FixedLagViterbi(self.vocab.K + 1, self.model.switch_cost, self.lag)
         self.bonus = self.model.key_bonus(*(self.key[:2] if self.key else (None, None)))
         self.hist = np.zeros(self.vocab.K + 1)
@@ -305,12 +324,15 @@ class LiveAnalyzer:
             th = ChromaExtractor.theta_from_vote(self._tz, self._tw)
             if abs(th - self.theta) > 0.04:
                 self.theta = th
-        c = cx.chroma_from_spectrum(X, self.theta)[0]
-        cn = c / (np.linalg.norm(c) + 1e-9)
-        cs = cn if self._prev_c is None else 0.5 * cn + 0.5 * self._prev_c
+        full, harm = cx.chroma_from_spectrum(X, self.theta)
+        cn = full[0] / (np.linalg.norm(full[0]) + 1e-9)
+        hn = harm[0] / (np.linalg.norm(harm[0]) + 1e-9)
+        ns = cn if self._prev_c is None else 0.5 * cn + 0.5 * self._prev_c
         self._prev_c = cn
-        self.chroma_now = cs
-        E = self.model.emission(cs[None, :], np.array([silent]), self.bonus)[0]
+        self.chroma_now = ns
+        self._harm_buf.append(hn)
+        hs = np.median(np.stack(self._harm_buf), axis=0) if len(self._harm_buf) >= 3 else hn
+        E = self.model.emission(hs[None, :], np.array([silent]), self.bonus)[0]
         self._times.append(tc)
         state, prov = self.dec.step(E)
         self.state, self.prov = state, prov
@@ -320,7 +342,7 @@ class LiveAnalyzer:
             self.segs[-1][1] = tcm + h / 2
         else:
             self.segs.append([tcm - h / 2 if self.segs else tcm - h / 2, tcm + h / 2, state])
-        while len(self.segs) > 400 or (self.segs and self.segs[0][1] < tc - 240):
+        while len(self.segs) > 4000:
             self.segs.pop(0)
         decay = np.exp(-h / 60.0)
         self.hist *= decay
@@ -371,13 +393,32 @@ class LiveAnalyzer:
             self.tempo = (float(np.mean([b for b, _ in close])), float(np.mean([c for _, c in close])))
 
     # -- для интерфейса
+    def _clean_segments(self):
+        """Прогрессия без «мигающих» аккордов + найденная петля; пересчитывается ~4 раза в секунду."""
+        now = time.time()
+        t_prev, segs, loop = self._seg_cache
+        if now - t_prev > 0.25 or not segs:
+            segs = _debounce([tuple(x) for x in self.segs], HARM_MIN_SEG)
+            states = [st for _, _, st in segs if st < self.vocab.K]
+            r = find_loop(states[-64:])
+            loop = r[0] if r else None
+            self._seg_cache = (now, segs, loop)
+        else:   # только хвост обновляем всегда: последний сегмент растёт
+            if self.segs and segs:
+                last = self.segs[-1]
+                if segs[-1][2] == last[2]:
+                    segs = segs[:-1] + [(segs[-1][0], last[1], last[2])]
+                    self._seg_cache = (t_prev, segs, loop)
+        return segs, loop
+
     def snapshot(self) -> dict:
         with self.lock:
             flat = prefers_flats(*self.key[:2]) if self.key else None
             cn = self.chroma_now
+            segs, loop = self._clean_segments()
             return dict(
                 vocab=self.vocab, flat=flat, state=self.state, prov=self.prov,
                 chroma=cn / (cn.max() + 1e-9), key=self.key, tempo=self.tempo,
                 level_db=self.level_db, now=self.total / self.sr,
-                segs=_debounce([tuple(s) for s in self.segs[-80:]]), tuning_cents=self.theta * 100.0,
+                segs=list(segs), loop=loop, tuning_cents=self.theta * 100.0,
                 warm=self.voiced_sec < 6.0)

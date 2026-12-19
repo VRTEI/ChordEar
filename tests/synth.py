@@ -61,7 +61,7 @@ def drums(total, bpm, rng):
 
 
 def render(prog, tonic, mode, bpm, beats_per_chord=4, cycles=3, timbre='piano', melody=True,
-           with_drums=True, cents=0.0, seed=0, restrike=True):
+           with_drums=True, cents=0.0, seed=0, restrike=True, melody_amp=0.35):
     """prog: [(степень в полутонах от тоники, качество), ...]. Возвращает (аудио, [(t0,t1,root,quality)])."""
     rng = np.random.default_rng(seed)
     beat = 60.0 / bpm
@@ -100,7 +100,7 @@ def render(prog, tonic, mode, bpm, beats_per_chord=4, cycles=3, timbre='piano', 
                 deg = scale[int(rng.integers(0, 7))]
                 m = 64 + (tonic + deg) % 12
                 d = beat / 2
-                s2 = tone(midi_hz(m, cents), d, 'pad', rng, 0.35)
+                s2 = tone(midi_hz(m, cents), d, 'pad', rng, melody_amp)
                 j0 = int((t0 + e * d) * SR)
                 y[j0:j0 + len(s2)] += s2
     if with_drums:

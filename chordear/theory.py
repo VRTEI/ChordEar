@@ -63,7 +63,7 @@ _MAJOR_FAMILY = {'maj', '7', 'maj7', 'sus4', 'sus2', 'aug'}
 class Vocabulary:
     """Набор аккордов. Индекс K (последний) — «нет аккорда»."""
 
-    LEVELS = {0: 'Простой (мажор / минор)', 1: 'Стандарт (+7, maj7, m7)', 2: 'Полный (+sus, dim, aug, m7♭5)'}
+    LEVELS = {0: 'Основные: мажор и минор', 1: 'Добавить 7, maj7, m7', 2: 'Все: + sus, dim, aug'}
 
     def __init__(self, level: int = 1):
         self.level = level

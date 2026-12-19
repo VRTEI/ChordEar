@@ -44,6 +44,9 @@ class ChromaExtractor:
     NOTE_LO, NOTE_HI = 33, 93
     N_HARM = 8
     HARM_DECAY = 0.7
+    # для «гармонической» хромы верхний регистр (там поёт мелодия) учитывается слабее
+    HARM_MID = 0.45     # ноты MIDI 67..76
+    HARM_HIGH = 0.12    # выше 76
 
     def __init__(self, sr: float, n_win: int = 4096):
         self.sr = sr
@@ -57,6 +60,8 @@ class ChromaExtractor:
         notes = np.arange(self.NOTE_LO, self.NOTE_HI + 1)
         self.note_pc = notes % 12
         self.note_w = np.where((notes >= 40) & (notes <= 88), 1.0, 0.6)
+        self.harm_w = np.where(notes <= 66, np.where(notes < 40, 0.8, 1.0),
+                               np.where(notes <= 76, self.HARM_MID, self.HARM_HIGH))
 
     # -- словарь нот
     def _build_dictionary(self):
@@ -116,15 +121,18 @@ class ChromaExtractor:
         bg = uniform_filter1d(C, size=33, axis=1, mode='nearest')
         return np.maximum(C - bg, 0.0)
 
-    def chroma_from_spectrum(self, X: np.ndarray, theta: float = 0.0) -> np.ndarray:
+    def chroma_from_spectrum(self, X: np.ndarray, theta: float = 0.0):
+        """-> (полная хрома: все звучащие ноты, хрома гармонии: без верхнего регистра), обе (T, 12)."""
         R = self.preprocess(self.logfreq(X, theta)).astype(np.float64)
-        out = np.zeros((X.shape[0], 12))
+        full = np.zeros((X.shape[0], 12))
+        harm = np.zeros((X.shape[0], 12))
         for t in range(R.shape[0]):
             if R[t].max() <= 1e-6:
                 continue
             a, _ = nnls(self.D, R[t], maxiter=400)
-            np.add.at(out[t], self.note_pc, a * self.note_w)
-        return out
+            np.add.at(full[t], self.note_pc, a * self.note_w)
+            np.add.at(harm[t], self.note_pc, a * self.harm_w)
+        return full, harm
 
     # -- оценка строя
     def tuning_vote(self, X: np.ndarray):
