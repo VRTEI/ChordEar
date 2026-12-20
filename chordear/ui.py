@@ -10,45 +10,17 @@ import numpy as np
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
-                               QMessageBox, QPushButton, QScrollArea, QSlider, QVBoxLayout, QWidget)
+                               QMessageBox, QPushButton, QScrollArea, QSlider, QStackedWidget, QVBoxLayout,
+                               QWidget)
 
 from . import audio_io
 from .engine import Analysis, Cancelled, LiveAnalyzer, analyze_audio
+from .stems_ui import StemsPage
+from .theme import BG, FONT, LINE, MUTED, PANEL, TEXT, chord_color, fmt_time, font, lerp_color
 from .theory import Vocabulary, key_label, key_label_ru, names_for, relative_key
-
-BG = QColor('#11131c')
-PANEL = QColor('#181b27')
-LINE = QColor('#2a2f42')
-TEXT = QColor('#eceff7')
-MUTED = QColor('#8a93ad')
-FONT = 'Bahnschrift'
 
 LAG_CHOICES = [('Быстро', 2), ('Сбалансированно', 4), ('Стабильно', 7)]
 NOTE_THRESHOLD = 0.40     # нота считается звучащей, если её сила ≥ 40% от самой сильной
-
-
-def chord_color(root: int, minor: bool) -> QColor:
-    if root < 0:
-        return QColor('#4a5068')
-    hue = ((root * 7) % 12) * 30          # соседние по квинтовому кругу — соседние цвета
-    return QColor.fromHsv(hue, 150 if not minor else 125, 245 if not minor else 205)
-
-
-def lerp_color(a: QColor, b: QColor, k: float) -> QColor:
-    return QColor(int(a.red() + (b.red() - a.red()) * k), int(a.green() + (b.green() - a.green()) * k),
-                  int(a.blue() + (b.blue() - a.blue()) * k))
-
-
-def fmt_time(t: float) -> str:
-    t = max(0, int(t))
-    return f'{t // 60}:{t % 60:02d}'
-
-
-def font(size: int, weight=QFont.Weight.Normal) -> QFont:
-    f = QFont(FONT, size)
-    f.setWeight(weight)
-    f.setStyleHint(QFont.StyleHint.SansSerif)
-    return f
 
 
 def sounding_notes(chroma: np.ndarray, limit: int = 6):
@@ -394,7 +366,7 @@ class MainWindow(QWidget):
         super().__init__()
         self.setObjectName('root')
         self.setWindowTitle('ChordEar — аккорды, тональность и темп')
-        self.resize(1180, 800)
+        self.resize(1240, 840)
         self.setStyleSheet(STYLE)
         self.setAcceptDrops(True)
 
@@ -424,16 +396,23 @@ class MainWindow(QWidget):
         tabs = QHBoxLayout()
         self.btn_live = QPushButton('Слушать звук')
         self.btn_file = QPushButton('Разобрать файл')
-        for b in (self.btn_live, self.btn_file):
+        self.btn_stems = QPushButton('Дорожки и MIDI')
+        for b in (self.btn_live, self.btn_file, self.btn_stems):
             b.setObjectName('seg')
             b.setCheckable(True)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_live.clicked.connect(lambda: self.set_mode('live'))
         self.btn_file.clicked.connect(lambda: self.set_mode('file'))
+        self.btn_stems.clicked.connect(lambda: self.set_mode('stems'))
         tabs.addWidget(self.btn_live)
         tabs.addWidget(self.btn_file)
+        tabs.addWidget(self.btn_stems)
         tabs.addStretch(1)
         root.addLayout(tabs)
+        chords_page = QWidget()
+        cl = QVBoxLayout(chords_page)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(10)
 
         # управление: слушать
         self.live_bar = QWidget()
@@ -488,8 +467,8 @@ class MainWindow(QWidget):
         fb.addWidget(self.lbl_total)
         fb.addWidget(QLabel('Громкость'))
         fb.addWidget(self.vol)
-        root.addWidget(self.live_bar)
-        root.addWidget(self.file_bar)
+        cl.addWidget(self.live_bar)
+        cl.addWidget(self.file_bar)
 
         # строка с темпом, тональностью и набором аккордов
         info = QHBoxLayout()
@@ -511,7 +490,7 @@ class MainWindow(QWidget):
         vocab_box.addWidget(self.cmb_vocab)
         vocab_box.addStretch(1)
         info.addLayout(vocab_box)
-        root.addLayout(info)
+        cl.addLayout(info)
 
         # центр: «Гармония» + «Ноты сейчас»
         center = QHBoxLayout()
@@ -557,7 +536,12 @@ class MainWindow(QWidget):
         self.notes_slot.setContentsMargins(0, 0, 0, 0)
         self.notes_slot.addWidget(self.notes)
         center.addLayout(self.notes_slot, 2)
-        root.addLayout(center, 1)
+        cl.addLayout(center, 1)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(chords_page)
+        self.stems = StemsPage(lambda m: self.status.setText(m))
+        self.stack.addWidget(self.stems)
+        root.addWidget(self.stack, 1)
 
         foot = QHBoxLayout()
         self.status = QLabel('')
@@ -604,6 +588,16 @@ class MainWindow(QWidget):
         self.mode = mode
         self.btn_live.setChecked(mode == 'live')
         self.btn_file.setChecked(mode == 'file')
+        self.btn_stems.setChecked(mode == 'stems')
+        self.stack.setCurrentIndex(1 if mode == 'stems' else 0)
+        if mode == 'stems':
+            self._stop_live()
+            if self.player and self.player.playing:
+                self.player.playing = False
+                self.btn_play.setText('▶')
+            self.status.setText('Дорожки: ударные, бас, мелодия и голос. Колесо мыши — прокрутка, Ctrl+колесо — масштаб, Shift+колесо — по высоте.')
+            return
+        self.stems.pause()
         self.live_bar.setVisible(mode == 'live')
         self.file_bar.setVisible(mode == 'file')
         self._cells_key = None
@@ -699,6 +693,9 @@ class MainWindow(QWidget):
     def dropEvent(self, e):
         urls = e.mimeData().urls()
         if urls:
+            if self.mode == 'stems':
+                self.stems.open_file(urls[0].toLocalFile())
+                return
             self.set_mode('file')
             self.load_file(urls[0].toLocalFile())
 
@@ -808,6 +805,8 @@ class MainWindow(QWidget):
         self.lbl_chord.setText(text)
 
     def _tick(self):
+        if self.mode == 'stems':
+            return
         self.harmony.tick()
         if self.mode == 'live':
             self._tick_live()
@@ -925,6 +924,7 @@ class MainWindow(QWidget):
     def closeEvent(self, e):
         self._cancel = True
         self._stop_live()
+        self.stems.shutdown()
         if self.player:
             self.player.close()
         self.notes.detached = False

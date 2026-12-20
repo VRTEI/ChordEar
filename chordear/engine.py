@@ -42,6 +42,7 @@ class Analysis:
     tempo: float | None
     tempo_conf: float
     tempo_track: list = field(default_factory=list)   # (t, bpm, conf)
+    beat_phase: float = 0.0
     vocab: Vocabulary | None = None
     key: tuple = (0, 'major', 0.0)
     path: np.ndarray | None = None
@@ -169,8 +170,10 @@ def analyze_audio(data: np.ndarray, rate: int, level: int = 1, progress=None, ca
     tempo, tconf, track = global_tempo(env, ons.fps)
     check()
 
+    from .notesproc import estimate_beat_phase
+    phase = estimate_beat_phase(env, ons.fps, tempo) if tempo else 0.0
     a = Analysis(duration=duration, hop_sec=hop_sec, chroma=harm, notes=notes, silent=silent,
-                 tuning_cents=theta * 100.0, tempo=tempo, tempo_conf=tconf, tempo_track=track)
+                 tuning_cents=theta * 100.0, tempo=tempo, tempo_conf=tconf, tempo_track=track, beat_phase=phase)
     prog(0.92, 'Выбираю тональность и аккорды…')
     a.decode(level)
     prog(1.0, 'Готово')

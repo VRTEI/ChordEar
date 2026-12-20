@@ -63,6 +63,21 @@ def main() -> int:
         ok = False
         lines.append('soundfile FAILED\n' + traceback.format_exc())
     try:
+        from . import midi, transcribe
+        t = np.arange(int(2.0 * 22050)) / 22050
+        tone = (0.5 * np.sin(2 * np.pi * 440 * t) * np.minimum(1.0, t * 20)).astype(np.float32)   # A4
+        notes = transcribe.transcribe_stem('vocals', tone, 22050)
+        good = any(n.pitch == 69 for n in notes)
+        mid = os.path.join(base, 'selftest.mid')
+        midi.write_midi(mid, [{'name': 'T', 'notes': notes, 'channel': 0}], 120.0, (9, 'minor'))
+        good &= os.path.getsize(mid) > 30
+        os.remove(mid)
+        lines.append(f'onnx notes={len(notes)} ok={good}')
+        ok &= good
+    except Exception:
+        ok = False
+        lines.append('onnx/transcribe FAILED\n' + traceback.format_exc())
+    try:
         import imageio_ffmpeg
         exe = imageio_ffmpeg.get_ffmpeg_exe()
         lines.append('ffmpeg ' + str(os.path.exists(exe)))

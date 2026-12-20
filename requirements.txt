@@ -1,6 +1,7 @@
 numpy>=1.26
 scipy>=1.11
 soundfile>=0.12.1
+onnxruntime>=1.17
 PySide6-Essentials>=6.6
 PyAudioWPatch>=0.2.12.9; sys_platform == "win32"
 imageio-ffmpeg>=0.4.9
